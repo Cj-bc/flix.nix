@@ -21,84 +21,120 @@ jobs:
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@v35
 
-      - name: Get latest flix release
-        id: latest
+      - name: Find missing flix releases
+        id: missing
         run: |
-          tag=$(gh release view -R flix/flix --json tagName -q .tagName)
-          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
-            echo "::error::Failed to resolve latest flix release tag"
+          # All published (non-draft, non-prerelease) release tags of flix.
+          if ! tags=$(gh release list -R flix/flix --exclude-drafts --exclude-pre-releases \
+                        --limit 1000 --json tagName --jq '.[].tagName'); then
+            echo "::error::Failed to list flix releases"
             exit 1
           fi
-          version="${tag#v}"
-          attr="flix_$(awk -v v="$version" 'BEGIN { gsub(/\./, "_", v); print v }')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "attr=$attr" >> "$GITHUB_OUTPUT"
-
-      - name: Check if already tracked
-        id: check
-        env:
-          VERSION: ${{ steps.latest.outputs.version }}
-        run: |
-          if jq -e --arg v "$VERSION" 'has($v)' versions.json; then
-            echo "new=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "new=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$tags" ]; then
+            echo "::error::No flix releases found"
+            exit 1
           fi
+
+          # Releases that are not in versions.json yet, oldest first.
+          # Releases older than the oldest tracked version are intentionally
+          # ignored, so only gaps inside the supported range (and newer
+          # releases) are filled in.
+          missing=$(jq -r --arg tags "$tags" '
+            def ver: split(".") | map(tonumber);
+            (del(.latest)) as $tracked
+            | ($tracked | keys | map(ver) | min) as $oldest
+            | [ $tags | split("\n")[]
+                | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                | ltrimstr("v")
+                | select(ver >= $oldest)
+                | select(. as $v | $tracked | has($v) | not) ]
+            | unique_by(ver) | .[]
+          ' versions.json)
+
+          if [ -z "$missing" ]; then
+            echo "All flix releases are already tracked."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          versions=$(echo "$missing" | tr '\n' ' ' | sed 's/ $//')
+          echo "Missing flix versions: ${versions}"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "branch=update-flix-$(echo "$versions" | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Check for existing pull request
         id: pr_check
-        if: steps.check.outputs.new == 'true'
-        env:
-          VERSION: ${{ steps.latest.outputs.version }}
+        if: steps.missing.outputs.found == 'true'
         run: |
-          existing=$(gh pr list --head "update-flix-${VERSION}" --state open --json number --jq 'length')
-          if [ "$existing" != "0" ]; then
+          # All update PRs edit versions.json, so they would conflict with
+          # each other. Wait until the open one is merged (or closed); the
+          # next run then picks up whatever is still missing.
+          existing=$(gh pr list --state open --json headRefName \
+            --jq '[.[] | select(.headRefName | startswith("update-flix-")) | .headRefName] | join(" ")')
+          if [ -n "$existing" ]; then
+            echo "::notice::An update pull request is already open (${existing}); skipping."
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Resolve source hash
-        id: hash
-        if: steps.check.outputs.new == 'true' && steps.pr_check.outputs.exists == 'false'
+      - name: Insert missing versions
+        id: insert
+        if: steps.missing.outputs.found == 'true' && steps.pr_check.outputs.exists == 'false'
         env:
-          VERSION: ${{ steps.latest.outputs.version }}
+          VERSIONS: ${{ steps.missing.outputs.versions }}
         run: |
-          hash=$(nix-prefetch-url "https://github.com/flix/flix/releases/download/v${VERSION}/flix.jar")
-          if [ -z "$hash" ]; then
-            echo "::error::Failed to resolve hash for flix ${VERSION}"
-            exit 1
-          fi
-          echo "value=$hash" >> "$GITHUB_OUTPUT"
+          old_latest=$(jq -r .latest versions.json)
 
-      - name: Insert new version
-        if: steps.check.outputs.new == 'true' && steps.pr_check.outputs.exists == 'false'
-        env:
-          VERSION: ${{ steps.latest.outputs.version }}
-          HASH: ${{ steps.hash.outputs.value }}
-        run: |
-          jq --arg v "$VERSION" --arg h "$HASH" \
-            '. + {($v): $h} | .latest = $v' versions.json > versions.json.tmp
+          for version in $VERSIONS; do
+            hash=$(nix-prefetch-url "https://github.com/flix/flix/releases/download/v${version}/flix.jar")
+            if [ -z "$hash" ]; then
+              echo "::error::Failed to resolve hash for flix ${version}"
+              exit 1
+            fi
+            jq --arg v "$version" --arg h "$hash" '. + {($v): $h}' versions.json > versions.json.tmp
+            mv versions.json.tmp versions.json
+          done
+
+          # Keep versions sorted and point "latest" at the newest version.
+          jq '
+            def ver: split(".") | map(tonumber);
+            del(.latest) as $versions
+            | ($versions | keys | max_by(ver)) as $latest
+            | {latest: $latest}
+              + ($versions | to_entries | sort_by(.key | ver) | from_entries)
+          ' versions.json > versions.json.tmp
           mv versions.json.tmp versions.json
 
+          new_latest=$(jq -r .latest versions.json)
+          echo "old_latest=$old_latest" >> "$GITHUB_OUTPUT"
+          echo "new_latest=$new_latest" >> "$GITHUB_OUTPUT"
+
       - name: Verify build
-        if: steps.check.outputs.new == 'true' && steps.pr_check.outputs.exists == 'false'
+        if: steps.missing.outputs.found == 'true' && steps.pr_check.outputs.exists == 'false'
         env:
-          ATTR: ${{ steps.latest.outputs.attr }}
-        run: nix build ".#packages.x86_64-linux.${ATTR}" --no-link
+          VERSIONS: ${{ steps.missing.outputs.versions }}
+        run: |
+          for version in $VERSIONS; do
+            attr="flix_${version//./_}"
+            echo "Building ${attr}"
+            nix build ".#packages.x86_64-linux.${attr}" --no-link
+          done
 
       - name: Push branch
-        if: steps.check.outputs.new == 'true' && steps.pr_check.outputs.exists == 'false'
+        if: steps.missing.outputs.found == 'true' && steps.pr_check.outputs.exists == 'false'
         env:
-          VERSION: ${{ steps.latest.outputs.version }}
+          VERSIONS: ${{ steps.missing.outputs.versions }}
+          BRANCH: ${{ steps.missing.outputs.branch }}
         run: |
-          branch="update-flix-${VERSION}"
+          branch="$BRANCH"
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
           git add versions.json
-          git commit -m "feat: add flix ${VERSION}"
+          git commit -m "feat: add flix $(echo "$VERSIONS" | sed 's/ /, /g')"
 
           # A branch with this name but no open PR (checked in the previous
           # step) can only be a leftover from a previous run that failed
@@ -118,18 +154,33 @@ jobs:
           fi
 
       - name: Open pull request
-        if: steps.check.outputs.new == 'true' && steps.pr_check.outputs.exists == 'false'
+        if: steps.missing.outputs.found == 'true' && steps.pr_check.outputs.exists == 'false'
         env:
-          VERSION: ${{ steps.latest.outputs.version }}
-          ATTR: ${{ steps.latest.outputs.attr }}
+          VERSIONS: ${{ steps.missing.outputs.versions }}
+          BRANCH: ${{ steps.missing.outputs.branch }}
+          OLD_LATEST: ${{ steps.insert.outputs.old_latest }}
+          NEW_LATEST: ${{ steps.insert.outputs.new_latest }}
         run: |
-          branch="update-flix-${VERSION}"
+          branch="$BRANCH"
+
+          list=""
+          for version in $VERSIONS; do
+            list="${list}- \`flix_${version//./_}\` (flix ${version})"$'\n'
+          done
+
+          if [ "$OLD_LATEST" != "$NEW_LATEST" ]; then
+            default_note="The default is updated from ${OLD_LATEST} to ${NEW_LATEST}."
+          else
+            default_note="The default stays at ${OLD_LATEST}."
+          fi
+
+          body="Adds the following flix versions that were missing from \`versions.json\`:"$'\n\n'"${list}"$'\n'"${default_note}"$'\n\n'"Opened automatically by the update-flix workflow."
 
           if ! gh pr create \
             --head "$branch" \
             --assignee "@Cj-bc" \
-            --title "feat: add flix ${VERSION}" \
-            --body "Adds \`${ATTR}\` (flix ${VERSION}) and updates the default to point to it. Opened automatically by the update-flix workflow."; then
+            --title "feat: add flix $(echo "$VERSIONS" | sed 's/ /, /g')" \
+            --body "$body"; then
             echo "::error::Failed to create a pull request for branch '${branch}'."
             exit 1
           fi
