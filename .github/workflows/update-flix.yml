@@ -16,10 +16,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Nix
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
 
       - name: Get latest flix release
         id: latest
@@ -30,6 +30,12 @@ jobs:
             exit 1
           fi
           version="${tag#v}"
+          # The tag comes from another repository and ends up in a branch name, a Nix
+          # attribute and a URL, so only accept a plain version number.
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Unexpected flix release tag: $tag"
+            exit 1
+          fi
           attr="flix_$(awk -v v="$version" 'BEGIN { gsub(/\./, "_", v); print v }')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "attr=$attr" >> "$GITHUB_OUTPUT"
