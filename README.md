@@ -24,13 +24,8 @@ gap.
 
 ## Supported Versions
 
+Supported versions are listed in [versions.json](./versions.json). 
 The default will be symlinked to the latest version.
-
-| Attribute     | Flix version |
-|---------------|--------------|
-| `flix_0_71_0` | 0.71.0       |
-| `flix_0_72_0` | 0.72.0       |
-| `flix_0_73_0` | 0.73.0       |
 
 ## Usage
 
