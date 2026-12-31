@@ -1,5 +1,5 @@
 {
-  "latest": "0.82.3",
+  "latest": "0.82.4",
   "0.71.0": "sha256-Ha5oRDpQ7YuGsaF/ZNx8b+HjTSroxZEjzI3zR3g7NXI=",
   "0.72.0": "sha256-87WDphvCBJf5M46NtKGCTEu6k0g6SF/yttmRrEA8Nis=",
   "0.73.0": "sha256-X2kiXS4qXAKau1qJswbJfi/gsty49RMW355+yYaBGUM=",
@@ -19,5 +19,6 @@
   "0.82.0": "1pzjjjd8p4qzrzj877nqmvml9a19r4haadr3jdx3yy2zwfs6037z",
   "0.82.1": "12my9aanlfll1nj2qkn9z5gr1axsmkk0z7cdg3hvyz3pqk809y7c",
   "0.82.2": "1lzkpy2avkw53apagw629m9q7q5wla9fmrhp38ciq1xgplpp63fi",
-  "0.82.3": "1wns2rpq5d1am0w707jp1fkwcra0wmfmbxpgzx8q7wk8iz87605z"
+  "0.82.3": "1wns2rpq5d1am0w707jp1fkwcra0wmfmbxpgzx8q7wk8iz87605z",
+  "0.82.4": "15h3rlp9ymmchhmr0micnswmknx8ib2wb2fxzq8k1ilkjb7xjb0g"
 }
